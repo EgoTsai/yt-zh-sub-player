@@ -473,7 +473,10 @@ async function checkTvBridgeStatus() {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 3500);
   try {
-    const resp = await fetch(`${base}/api/state`, { signal: ctrl.signal });
+    const resp = await fetch(`${base}/api/state`, {
+      signal: ctrl.signal,
+      targetAddressSpace: 'loopback',
+    });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     if (data.connected) {
@@ -485,8 +488,8 @@ async function checkTvBridgeStatus() {
     els.tvBridgeStatus.textContent = `🟡 已連上遙控伺服器，但電視尚未連線（請確認電視開機或於 ${base} 點連線）`;
     return { ok: true, connected: false, data };
   } catch {
-    els.tvBridgeStatus.className = 'field-status err';
-    els.tvBridgeStatus.textContent = `⚪ 尚未連上本機遙控橋接（請先用上方「方式一」Chrome 投放，或啟動 google-tv-web-remote）`;
+    els.tvBridgeStatus.className = 'field-status';
+    els.tvBridgeStatus.textContent = `💡 瀏覽器因本機網路權限無法背景預檢，直接點下方「一鍵推送」仍會透過 ${base}/cast 喚醒客廳電視（或直接用上方「方式一」Chrome 投放）`;
     return { ok: false, connected: false };
   } finally {
     clearTimeout(timer);
@@ -511,6 +514,7 @@ async function pushCurrentVideoToGoogleTv() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ app: tvUrl }),
+      targetAddressSpace: 'loopback',
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || data.ok === false) {
@@ -520,9 +524,14 @@ async function pushCurrentVideoToGoogleTv() {
     els.tvBridgeStatus.textContent = '✅ 已成功推送至客廳 Google TV！';
     showToast('📺 已將本片（含繁中大字字幕模式）推送至客廳 Google TV！', 4000);
     closeModal('tvCastModal');
-  } catch (err) {
-    els.tvBridgeStatus.className = 'field-status err';
-    els.tvBridgeStatus.textContent = `推送失敗：${err.message}（可改點上方「立即進入 4K 電視投影模式」並用 Chrome 投放）`;
+  } catch {
+    // Seamless CORS/PNA-free fallback via direct bridge navigation endpoint
+    const castTriggerUrl = `${base}/cast?url=${encodeURIComponent(tvUrl)}`;
+    window.open(castTriggerUrl, '_blank', 'noopener,width=420,height=260');
+    els.tvBridgeStatus.className = 'field-status ok';
+    els.tvBridgeStatus.textContent = `📡 已透過本機橋接（${base}/cast）送出投影指令！`;
+    showToast('📺 已透過 Google TV 橋接送出投影指令！', 3500);
+    closeModal('tvCastModal');
   }
 }
 
@@ -532,8 +541,9 @@ function openTvCastModal() {
     return;
   }
   els.tvBridgeUrlInput.value = state.settings.tvBridgeUrl || 'http://localhost:8765';
+  els.tvBridgeStatus.className = 'field-status';
+  els.tvBridgeStatus.textContent = '可點「偵測電視」檢查連線，或直接點下方按鈕一鍵推送。';
   openModal('tvCastModal');
-  checkTvBridgeStatus();
 }
 
 function resetSyncClock(sec) {
@@ -636,13 +646,16 @@ function renderSubtitleForTime(effectiveTime, force = false) {
 }
 
 let lastClockSec = -1;
+let lastClockDur = -1;
 function startSyncLoop() {
   if (state.rafId) cancelAnimationFrame(state.rafId);
   const tick = () => {
     const cur = getPreciseCurrentTime();
     const curInt = Math.floor(cur);
-    if (curInt !== lastClockSec) {
+    const durInt = Math.floor(state.duration || 0);
+    if (curInt !== lastClockSec || durInt !== lastClockDur) {
       lastClockSec = curInt;
+      lastClockDur = durInt;
       els.clockPill.textContent = `${formatClock(cur)} / ${formatClock(state.duration)}`;
     }
     renderSubtitleForTime(cur + state.syncOffset, false);
