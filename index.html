@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0e14" />
+  <title>YT 雙語影院 — YouTube 同步中文字幕</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css?v=1.1.0" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Minimalist Top Header -->
+    <header class="topbar">
+      <div class="brand" id="brandHomeBtn" role="button" tabindex="0" title="回到首頁片庫">
+        <img src="./icon.svg" alt="" class="brand-icon" width="28" height="28" />
+        <span class="brand-name">YT 雙語影院</span>
+      </div>
+
+      <form class="url-bar" id="urlForm" autocomplete="off">
+        <input
+          type="text"
+          id="ytUrlInput"
+          class="url-input"
+          placeholder="貼上 YouTube 網址或影片 ID…"
+          aria-label="YouTube 影片網址"
+          spellcheck="false"
+        />
+        <button type="submit" class="btn-go" id="loadVideoBtn">載入</button>
+      </form>
+
+      <div class="top-actions">
+        <button type="button" class="icon-btn" id="openLibraryBtn" title="雲端字幕片庫">
+          <span class="ico">☁️</span><span class="btn-label">片庫</span>
+          <span class="badge-dot hidden" id="cloudReadyDot"></span>
+        </button>
+        <button type="button" class="icon-btn" id="toggleTranscriptBtn" title="切換同步台詞時間軸">
+          <span class="ico">📝</span><span class="btn-label">台詞</span>
+        </button>
+        <button type="button" class="icon-btn" id="openSettingsBtn" title="設定 API Key 與雲端字幕庫">
+          <span class="ico">⚙️</span><span class="btn-label">設定</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Cinema Workspace -->
+    <main class="workspace" id="workspace">
+      <section class="cinema-column">
+        <!-- Sticky Video + Dedicated Subtitle Stage (always synced & never obscured) -->
+        <div class="player-cluster">
+          <div class="video-frame" id="videoFrame">
+            <div id="ytPlayerMount" class="yt-mount"></div>
+            <div class="empty-stage" id="emptyStage">
+              <div class="empty-icon">🎬</div>
+              <h1>貼上 YouTube 網址，自動同步繁中字幕</h1>
+              <p>播過的影片會自動存入雲端字幕庫，手機、平板、電腦下次免重複翻譯。</p>
+            </div>
+          </div>
+
+          <!-- Companion Header (auto-shown for YouTube age-restricted / embed-blocked videos) -->
+          <div class="companion-head hidden" id="companionHead">
+            <img class="companion-thumb" id="companionThumb" alt="" />
+            <div class="companion-info">
+              <div class="companion-badge" id="companionBadge">🔒 YouTube 年齡限制／禁止嵌入・已切換同步字幕機</div>
+              <p class="companion-tip">在 YouTube 原頁或手機分割畫面播影片，這裡（或開啟懸浮置頂條）會以 60fps 精準同步中文字幕。</p>
+            </div>
+            <div class="companion-cta">
+              <a class="btn-primary btn-sm" id="openYtOriginalBtn" href="#" target="_blank" rel="noopener noreferrer">↗ 在 YouTube 開啟</a>
+              <button type="button" class="btn-secondary btn-sm" id="openPipSubBtn" title="在電腦版彈出置頂懸浮字幕條，浮在 YouTube 畫面上方">🪟 懸浮置頂字幕條</button>
+              <button type="button" class="mini-btn" id="exitCompanionBtn" title="切回內嵌影片框">切回內嵌</button>
+            </div>
+          </div>
+
+          <!-- Dedicated High-Contrast Subtitle Stage right below video -->
+          <div class="subtitle-stage" id="subtitleStage" aria-live="polite">
+            <div class="sub-zh" id="subZh">點選下方影片或貼上 YouTube 網址即可開始觀看</div>
+            <div class="sub-orig" id="subOrig"></div>
+          </div>
+
+          <!-- Companion Precision Transport Bar (only shown in Companion Mode) -->
+          <div class="companion-transport hidden" id="companionTransport">
+            <div class="transport-btns">
+              <button type="button" class="btn-primary btn-sm" id="compPlayBtn">▶ 開始同步</button>
+              <button type="button" class="mini-btn" id="compBack5Btn">−5s</button>
+              <button type="button" class="mini-btn" id="compBack1Btn">−1s</button>
+              <button type="button" class="mini-btn" id="compFwd1Btn">+1s</button>
+              <button type="button" class="mini-btn" id="compFwd5Btn">+5s</button>
+              <button type="button" class="mini-btn" id="compRateBtn" title="同步倍速">1.0x</button>
+            </div>
+            <div class="transport-scrub">
+              <span class="scrub-time" id="compCurTime">00:00</span>
+              <input type="range" id="compSeekRange" class="scrub-slider" min="0" max="100" step="0.1" value="0" aria-label="同步字幕時間進度" />
+              <span class="scrub-time" id="compTotalTime">00:00</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Clean Single-Row Info & Sync Control Bar -->
+        <div class="control-strip">
+          <div class="meta-row">
+            <div class="video-meta">
+              <h2 class="video-title" id="videoTitle">尚未載入影片</h2>
+              <div class="status-pills">
+                <span class="pill pill-muted" id="subSourcePill">待載入</span>
+                <span class="pill pill-accent hidden" id="progressPill">翻譯中…</span>
+                <span class="pill pill-time" id="clockPill">00:00 / 00:00</span>
+              </div>
+            </div>
+
+            <div class="primary-actions">
+              <button type="button" class="btn-primary hidden" id="translateBtn">✨ AI 翻譯中字</button>
+              <button type="button" class="btn-danger hidden" id="stopTranslateBtn">⏹ 停止</button>
+            </div>
+          </div>
+
+          <div class="tools-row">
+            <!-- Sync Offset Control -->
+            <div class="tool-group" title="微調字幕與影音同步時間">
+              <span class="tool-tag">同步</span>
+              <button type="button" class="mini-btn" id="syncMinusBtn" aria-label="字幕提前 0.2 秒">−0.2s</button>
+              <button type="button" class="mini-val" id="syncResetBtn" title="重設為 0.0s">0.0s</button>
+              <button type="button" class="mini-btn" id="syncPlusBtn" aria-label="字幕延後 0.2 秒">+0.2s</button>
+            </div>
+
+            <!-- Bilingual Toggle & Font Size -->
+            <div class="tool-group">
+              <button type="button" class="mini-btn active" id="toggleBilingualBtn">雙語</button>
+              <button type="button" class="mini-btn" id="fontDownBtn" aria-label="縮小字幕">A−</button>
+              <button type="button" class="mini-btn" id="fontUpBtn" aria-label="放大字幕">A+</button>
+            </div>
+
+            <!-- Import / Export / Companion / Cloud Upload -->
+            <div class="tool-group">
+              <button type="button" class="mini-btn" id="toggleCompanionBtn" title="切換 YouTube 原頁伴隨同步字幕機（適合年齡限制影片或手機分割畫面）">📺 伴隨字幕機</button>
+              <label class="mini-btn file-label" title="匯入現成 .SRT / .VTT 字幕">
+                匯入 SRT
+                <input type="file" id="importSrtInput" accept=".srt,.vtt,.ass,.ssa,.json" hidden />
+              </label>
+              <button type="button" class="mini-btn" id="exportSrtBtn" disabled>下載 SRT</button>
+              <button type="button" class="mini-btn hidden" id="saveCloudBtn" title="立即儲存至 Google Drive 雲端字幕庫">☁️ 存雲端</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Translation Progress Bar (only visible while AI translating) -->
+        <div class="progress-wrap hidden" id="progressWrap">
+          <div class="progress-track">
+            <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+          </div>
+          <div class="progress-note" id="progressNote">準備分段翻譯中…</div>
+        </div>
+
+        <!-- Quick-Access Library Strip (Featured + Cloud Cached Videos) -->
+        <section class="quick-library" id="quickLibrarySection">
+          <div class="section-head">
+            <h3>📚 已翻譯影片庫（點一下直接免重譯觀看）</h3>
+            <span class="section-hint" id="libraryCountHint">載入中…</span>
+          </div>
+          <div class="video-cards" id="quickLibraryCards"></div>
+        </section>
+      </section>
+
+      <!-- Collapsible Synchronized Transcript Drawer (Desktop Right / Mobile Inline) -->
+      <aside class="transcript-panel" id="transcriptPanel" aria-label="同步台詞時間軸">
+        <div class="transcript-head">
+          <div class="transcript-title-row">
+            <h3>📝 同步台詞時間軸</h3>
+            <span class="cue-count" id="cueCountBadge">0 句</span>
+            <button type="button" class="close-drawer-btn" id="closeTranscriptBtn" aria-label="收合台詞面板">✕</button>
+          </div>
+          <input
+            type="search"
+            id="transcriptSearch"
+            class="transcript-search"
+            placeholder="搜尋台詞（點擊任意句跳轉影片）…"
+          />
+        </div>
+        <div class="transcript-list" id="transcriptList">
+          <div class="transcript-empty">載入影片並取得字幕後，這裡會顯示完整雙語台詞並隨播放自動捲動。</div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Cloud Subtitle Library Modal -->
+  <div class="modal-backdrop hidden" id="libraryModal" role="dialog" aria-modal="true" aria-labelledby="libraryModalTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h2 id="libraryModalTitle">☁️ YouTube 雲端字幕庫</h2>
+        <button type="button" class="modal-close" data-close-modal="libraryModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="library-tabs">
+          <button type="button" class="tab-btn active" data-lib-tab="all">全部影片</button>
+          <button type="button" class="tab-btn" data-lib-tab="static">內建免設定庫</button>
+          <button type="button" class="tab-btn" data-lib-tab="drive">我的 Google Drive</button>
+          <button type="button" class="tab-btn" data-lib-tab="local">本機快取</button>
+          <button type="button" class="mini-btn refresh-lib-btn" id="refreshLibraryBtn">🔄 重新整理</button>
+        </div>
+        <div class="modal-library-list" id="modalLibraryList"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="settingsModalTitle">⚙️ 翻譯與雲端字幕庫設定</h2>
+        <button type="button" class="modal-close" data-close-modal="settingsModal">✕</button>
+      </div>
+      <div class="modal-body settings-body">
+        <div class="setting-block">
+          <h3>🤖 Gemini API（翻譯全新 YouTube 影片用）</h3>
+          <p class="setting-desc">若影片已存在雲端字幕庫，完全不需要 API Key 即可直接觀看。</p>
+          <label class="field-label" for="apiKeyInput">Gemini API Key</label>
+          <div class="input-row">
+            <input type="password" id="apiKeyInput" class="text-input" placeholder="AIza..." autocomplete="off" />
+            <button type="button" class="mini-btn" id="testApiKeyBtn">測試</button>
+          </div>
+          <div class="field-status" id="apiKeyStatus"></div>
+
+          <div class="grid-2">
+            <div>
+              <label class="field-label" for="modelSelect">翻譯模型</label>
+              <select id="modelSelect" class="select-input">
+                <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite（最省・超快）</option>
+                <option value="gemini-3.8-flash">Gemini 3.8 Flash（均衡・高準度）</option>
+                <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（旗艦口語）</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="targetLangSelect">字幕語言</label>
+              <select id="targetLangSelect" class="select-input">
+                <option value="zh-TW">繁體中文（台灣）</option>
+                <option value="zh-CN">简体中文</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="field-label" for="glossaryInput">選填：專有名詞對照（人名／作品名）</label>
+          <input type="text" id="glossaryInput" class="text-input" placeholder="例：Blitz=布利茲, Stolas=斯托拉斯, Loona=露娜" />
+        </div>
+
+        <div class="setting-block">
+          <h3>☁️ 專屬 Google Drive 雲端字幕庫（YouTube雙語字幕庫）</h3>
+          <p class="setting-desc">
+            獨立存放在 <code>我的雲端硬碟 &gt; AIs &gt; YouTube雙語字幕庫</code>，與其他私人影音庫完全隔離；翻譯完自動上傳，手機、平板、電腦下次播同一支影片 0 秒載入、絕不重譯。
+          </p>
+
+          <label class="field-label" for="cloudUrlInput">Apps Script 網頁應用程式網址（…/exec）</label>
+          <input type="url" id="cloudUrlInput" class="text-input" placeholder="https://script.google.com/macros/s/.../exec" />
+
+          <label class="field-label" for="cloudTokenInput">雲端專屬密鑰（Token）</label>
+          <div class="input-row">
+            <input type="text" id="cloudTokenInput" class="text-input" placeholder="ytsub_..." />
+            <button type="button" class="mini-btn" id="genTokenBtn">產生密鑰</button>
+            <button type="button" class="mini-btn" id="testCloudBtn">測試連線</button>
+          </div>
+          <div class="field-status" id="cloudStatus"></div>
+
+          <div class="gas-actions">
+            <button type="button" class="mini-btn" id="copyGasCodeBtn">📋 複製專屬 YouTubeSubVault.gs 程式碼</button>
+            <button type="button" class="mini-btn" id="copyShareLinkBtn" title="複製不含 API Key 的雲端庫同步連結給手機／平板">🔗 複製跨裝置同步連結（免重填）</button>
+          </div>
+        </div>
+
+        <div class="modal-foot">
+          <button type="button" class="btn-secondary" data-close-modal="settingsModal">取消</button>
+          <button type="button" class="btn-primary" id="saveSettingsBtn">儲存設定</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Minimal Toast -->
+  <div class="toast hidden" id="toast" role="status"></div>
+
+  <script type="module" src="./app.js?v=1.1.0"></script>
+</body>
+</html>

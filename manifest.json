@@ -1,0 +1,17 @@
+{
+  "name": "YT 雙語影院 — YouTube 同步中文字幕",
+  "short_name": "YT 雙語影院",
+  "description": "專為 YouTube 打造的乾淨跨裝置中文字幕同步播放器，支援雲端字幕庫免重複翻譯。",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b0e14",
+  "theme_color": "#0b0e14",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
