@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.1.0" />
+  <link rel="stylesheet" href="./styles.css?v=1.2.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -56,46 +56,23 @@
             <div id="ytPlayerMount" class="yt-mount"></div>
             <div class="empty-stage" id="emptyStage">
               <div class="empty-icon">🎬</div>
-              <h1>貼上 YouTube 網址，自動同步繁中字幕</h1>
-              <p>播過的影片會自動存入雲端字幕庫，手機、平板、電腦下次免重複翻譯。</p>
-            </div>
-          </div>
-
-          <!-- Companion Header (auto-shown for YouTube age-restricted / embed-blocked videos) -->
-          <div class="companion-head hidden" id="companionHead">
-            <img class="companion-thumb" id="companionThumb" alt="" />
-            <div class="companion-info">
-              <div class="companion-badge" id="companionBadge">🔒 YouTube 年齡限制／禁止嵌入・已切換同步字幕機</div>
-              <p class="companion-tip">在 YouTube 原頁或手機分割畫面播影片，這裡（或開啟懸浮置頂條）會以 60fps 精準同步中文字幕。</p>
-            </div>
-            <div class="companion-cta">
-              <a class="btn-primary btn-sm" id="openYtOriginalBtn" href="#" target="_blank" rel="noopener noreferrer">↗ 在 YouTube 開啟</a>
-              <button type="button" class="btn-secondary btn-sm" id="openPipSubBtn" title="在電腦版彈出置頂懸浮字幕條，浮在 YouTube 畫面上方">🪟 懸浮置頂字幕條</button>
-              <button type="button" class="mini-btn" id="exitCompanionBtn" title="切回內嵌影片框">切回內嵌</button>
+              <h1>貼上任一 YouTube 網址，自動翻譯並同步繁中字幕</h1>
+              <p>外語影片自動翻譯並存入雲端字幕庫，之後免重譯；原生中文影片會自動跳過，直接原頁觀看。</p>
             </div>
           </div>
 
           <!-- Dedicated High-Contrast Subtitle Stage right below video -->
           <div class="subtitle-stage" id="subtitleStage" aria-live="polite">
-            <div class="sub-zh" id="subZh">點選下方影片或貼上 YouTube 網址即可開始觀看</div>
+            <div class="sub-zh" id="subZh">貼上 YouTube 網址按「載入」，自動判斷語言並同步繁中字幕</div>
             <div class="sub-orig" id="subOrig"></div>
           </div>
 
-          <!-- Companion Precision Transport Bar (only shown in Companion Mode) -->
-          <div class="companion-transport hidden" id="companionTransport">
-            <div class="transport-btns">
-              <button type="button" class="btn-primary btn-sm" id="compPlayBtn">▶ 開始同步</button>
-              <button type="button" class="mini-btn" id="compBack5Btn">−5s</button>
-              <button type="button" class="mini-btn" id="compBack1Btn">−1s</button>
-              <button type="button" class="mini-btn" id="compFwd1Btn">+1s</button>
-              <button type="button" class="mini-btn" id="compFwd5Btn">+5s</button>
-              <button type="button" class="mini-btn" id="compRateBtn" title="同步倍速">1.0x</button>
-            </div>
-            <div class="transport-scrub">
-              <span class="scrub-time" id="compCurTime">00:00</span>
-              <input type="range" id="compSeekRange" class="scrub-slider" min="0" max="100" step="0.1" value="0" aria-label="同步字幕時間進度" />
-              <span class="scrub-time" id="compTotalTime">00:00</span>
-            </div>
+          <!-- Honest inline notice ONLY if YouTube server blocks embedding (e.g., 18+ age-restricted) -->
+          <div class="embed-notice hidden" id="embedNotice">
+            <span class="embed-notice-text" id="embedNoticeText">
+              🔒 YouTube 官方對此片設有 18+ 年齡限制或禁止外部嵌入，無法於第三方網頁內嵌播放（一般無限制影片皆可直接於本頁播放）。
+            </span>
+            <a class="mini-btn" id="openYtOriginalBtn" href="#" target="_blank" rel="noopener noreferrer">↗ 前往 YouTube 原頁</a>
           </div>
         </div>
 
@@ -133,9 +110,8 @@
               <button type="button" class="mini-btn" id="fontUpBtn" aria-label="放大字幕">A+</button>
             </div>
 
-            <!-- Import / Export / Companion / Cloud Upload -->
+            <!-- Import / Export / Cloud Upload -->
             <div class="tool-group">
-              <button type="button" class="mini-btn" id="toggleCompanionBtn" title="切換 YouTube 原頁伴隨同步字幕機（適合年齡限制影片或手機分割畫面）">📺 伴隨字幕機</button>
               <label class="mini-btn file-label" title="匯入現成 .SRT / .VTT 字幕">
                 匯入 SRT
                 <input type="file" id="importSrtInput" accept=".srt,.vtt,.ass,.ssa,.json" hidden />
@@ -280,6 +256,6 @@
   <!-- Minimal Toast -->
   <div class="toast hidden" id="toast" role="status"></div>
 
-  <script type="module" src="./app.js?v=1.1.0"></script>
+  <script type="module" src="./app.js?v=1.2.0"></script>
 </body>
 </html>

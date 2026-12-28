@@ -40,6 +40,42 @@ export function buildMediaKey(videoId, targetLang = 'zh-TW') {
   return `yt_${String(videoId || '').trim()}_${targetLang === 'zh-CN' ? 'zh-CN' : 'zh-TW'}`;
 }
 
+/**
+ * Fast $0 heuristic to detect native Chinese YouTube videos from oEmbed title/author
+ * before calling Gemini API. Distinguishes Chinese from Japanese (Kana) and Korean (Hangul),
+ * and respects explicit foreign-language cues like "生肉" or "無字幕".
+ */
+export function isLikelyNativeChineseVideo(title = '', author = '') {
+  const t = String(title || '').trim();
+  const a = String(author || '').trim();
+  if (!t) return false;
+
+  // Japanese Kana or Korean Hangul -> definitely NOT native Chinese
+  if (/[\u3040-\u30FF\uAC00-\uD7AF]/.test(t) || /[\u3040-\u30FF\uAC00-\uD7AF]/.test(a)) {
+    return false;
+  }
+
+  // Explicit cues that the video is raw foreign audio needing translation
+  if (/生肉|無字幕|無中字|求翻譯|英文字幕|純英文|\braw\b|\bno\s*sub/i.test(t)) {
+    return false;
+  }
+
+  const hanMatches = t.match(/[\u4E00-\u9FFF]/g) || [];
+  const hanCount = hanMatches.length;
+  if (hanCount < 4) return false;
+
+  // Ignore pure "(中文譯名)" suffix appended after a long English title
+  const cleanedNoParen = t.replace(/[（(][^）)]*[）)]/g, ' ').trim();
+  const coreHan = (cleanedNoParen.match(/[\u4E00-\u9FFF]/g) || []).length;
+  if (coreHan < 4) return false;
+
+  const latinWords = (cleanedNoParen.match(/[A-Za-z]{2,}/g) || []).length;
+  const nonSpaceLen = cleanedNoParen.replace(/\s+/g, '').length || 1;
+  const hanRatio = coreHan / nonSpaceLen;
+
+  return coreHan >= 6 || hanRatio >= 0.25 || coreHan >= latinWords * 2;
+}
+
 export function formatClock(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
   const h = Math.floor(s / 3600);

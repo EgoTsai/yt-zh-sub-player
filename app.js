@@ -19,10 +19,11 @@ import {
   idbGetAllSubtitles,
   idbGetSubtitle,
   idbSaveSubtitle,
+  isLikelyNativeChineseVideo,
   parseSubtitleFile,
   parseYouTubeVideoId,
   serializeCuesToSrt,
-} from './subtitle-io.js?v=1.1.0';
+} from './subtitle-io.js?v=1.2.0';
 
 import {
   buildGasVaultScriptTemplate,
@@ -37,13 +38,13 @@ import {
   matchCloudSubtitle,
   saveCloudSubtitle,
   testCloudVaultConnection,
-} from './yt-cloud.js?v=1.1.0';
+} from './yt-cloud.js?v=1.2.0';
 
 import {
   testGeminiApiKey,
   translateYouTubeSegment,
   USD_TO_TWD,
-} from './yt-gemini.js?v=1.1.0';
+} from './yt-gemini.js?v=1.2.0';
 
 const SETTINGS_KEY = 'yt_zh_player_settings_v1';
 const OFFSET_KEY_PREFIX = 'yt_zh_offset_';
@@ -91,14 +92,7 @@ const state = {
   isPlaying: false,
   activeCueIdx: -1,
   rafId: null,
-
-  // Companion Sync Mode (for age-restricted / embed-disabled YouTube videos & mobile split-screen)
-  companionMode: false,
-  companionPlaying: false,
-  companionAnchorSec: 0,
-  companionAnchorPerfMs: 0,
-  companionRate: 1,
-  pipWindow: null,
+  isNativeChinese: false,
 
   // Transcript scroll management
   userScrolledTranscriptUntil: 0,
@@ -130,23 +124,9 @@ const els = {
   toggleTranscriptBtn: $('toggleTranscriptBtn'),
   openSettingsBtn: $('openSettingsBtn'),
   emptyStage: $('emptyStage'),
-  companionHead: $('companionHead'),
-  companionThumb: $('companionThumb'),
-  companionBadge: $('companionBadge'),
+  embedNotice: $('embedNotice'),
+  embedNoticeText: $('embedNoticeText'),
   openYtOriginalBtn: $('openYtOriginalBtn'),
-  openPipSubBtn: $('openPipSubBtn'),
-  exitCompanionBtn: $('exitCompanionBtn'),
-  companionTransport: $('companionTransport'),
-  compPlayBtn: $('compPlayBtn'),
-  compBack5Btn: $('compBack5Btn'),
-  compBack1Btn: $('compBack1Btn'),
-  compFwd1Btn: $('compFwd1Btn'),
-  compFwd5Btn: $('compFwd5Btn'),
-  compRateBtn: $('compRateBtn'),
-  compCurTime: $('compCurTime'),
-  compSeekRange: $('compSeekRange'),
-  compTotalTime: $('compTotalTime'),
-  toggleCompanionBtn: $('toggleCompanionBtn'),
   subZh: $('subZh'),
   subOrig: $('subOrig'),
   videoTitle: $('videoTitle'),
@@ -366,15 +346,23 @@ function mountOrLoadPlayer(videoId) {
         resetSyncClock(t);
       },
       onError: (ev) => {
-        // 101 / 150 / 152 / 153 = embed blocked or age-restricted by YouTube
+        // 101 / 150 / 152 / 153 = embed blocked or age-restricted by YouTube server
         if ([101, 150, 152, 153].includes(Number(ev.data))) {
-          setCompanionMode(true, {
-            reason: '🔒 此片設有 YouTube 年齡限制或禁止外部嵌入・已自動切換同步字幕機',
-          });
+          showEmbedRestrictedNotice(state.videoId);
         }
       },
     },
   });
+}
+
+function showEmbedRestrictedNotice(videoId) {
+  if (!videoId) return;
+  els.openYtOriginalBtn.href = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+  els.embedNotice.classList.remove('hidden');
+}
+
+function hideEmbedRestrictedNotice() {
+  els.embedNotice.classList.add('hidden');
 }
 
 function resetSyncClock(sec) {
@@ -383,188 +371,7 @@ function resetSyncClock(sec) {
   state.lastRawYtTime = state.anchorYtTime;
 }
 
-// ============================================================================
-// Companion Sync Clock & Always-on-Top Floating PiP Subtitle Bar
-// ============================================================================
-
-function getCompanionTime() {
-  let t = state.companionAnchorSec;
-  if (state.companionPlaying) {
-    const elapsed = Math.max(0, (performance.now() - state.companionAnchorPerfMs) / 1000);
-    t = state.companionAnchorSec + elapsed * (state.companionRate || 1);
-  }
-  const maxDur = state.duration || (state.cues.length ? state.cues[state.cues.length - 1].end + 5 : 0);
-  if (maxDur > 0 && t >= maxDur) {
-    t = maxDur;
-    if (state.companionPlaying) companionPause();
-  }
-  return Math.max(0, t);
-}
-
-function updateCompanionControlsUi(curSec = getCompanionTime()) {
-  const maxDur = state.duration || (state.cues.length ? Math.ceil(state.cues[state.cues.length - 1].end + 5) : 100);
-  els.compPlayBtn.textContent = state.companionPlaying ? '⏸ 暫停同步' : '▶ 開始同步';
-  els.compRateBtn.textContent = `${state.companionRate}x`;
-  els.compCurTime.textContent = formatClock(curSec);
-  els.compTotalTime.textContent = formatClock(maxDur);
-  if (Number(els.compSeekRange.max) !== maxDur) els.compSeekRange.max = String(maxDur);
-  if (document.activeElement !== els.compSeekRange) {
-    els.compSeekRange.value = String(curSec.toFixed(1));
-  }
-  if (state.videoId) {
-    const secInt = Math.floor(curSec);
-    els.openYtOriginalBtn.href = `https://www.youtube.com/watch?v=${encodeURIComponent(state.videoId)}${secInt > 0 ? `&t=${secInt}s` : ''}`;
-  }
-  syncPipControls(curSec);
-}
-
-function companionPlay() {
-  state.companionAnchorSec = getCompanionTime();
-  state.companionAnchorPerfMs = performance.now();
-  state.companionPlaying = true;
-  updateCompanionControlsUi(state.companionAnchorSec);
-  renderSubtitleForTime(state.companionAnchorSec + state.syncOffset, true);
-}
-
-function companionPause() {
-  state.companionAnchorSec = getCompanionTime();
-  state.companionAnchorPerfMs = performance.now();
-  state.companionPlaying = false;
-  updateCompanionControlsUi(state.companionAnchorSec);
-}
-
-function companionTogglePlay() {
-  if (state.companionPlaying) companionPause();
-  else companionPlay();
-}
-
-function companionSeek(sec, { autoPlay = false } = {}) {
-  const maxDur = state.duration || (state.cues.length ? state.cues[state.cues.length - 1].end + 5 : 36000);
-  state.companionAnchorSec = Math.max(0, Math.min(maxDur, Number(sec) || 0));
-  state.companionAnchorPerfMs = performance.now();
-  if (autoPlay) state.companionPlaying = true;
-  updateCompanionControlsUi(state.companionAnchorSec);
-  renderSubtitleForTime(state.companionAnchorSec + state.syncOffset, true);
-}
-
-function companionNudge(deltaSec) {
-  companionSeek(getCompanionTime() + deltaSec);
-}
-
-function companionCycleRate() {
-  const rates = [1, 1.25, 1.5, 0.75];
-  const cur = getCompanionTime();
-  state.companionAnchorSec = cur;
-  state.companionAnchorPerfMs = performance.now();
-  const nextIdx = (rates.indexOf(state.companionRate) + 1) % rates.length;
-  state.companionRate = rates[nextIdx];
-  updateCompanionControlsUi(cur);
-}
-
-function setCompanionMode(enabled, { reason = '' } = {}) {
-  state.companionMode = Boolean(enabled);
-  document.body.classList.toggle('companion-mode', state.companionMode);
-  els.companionHead.classList.toggle('hidden', !state.companionMode);
-  els.companionTransport.classList.toggle('hidden', !state.companionMode);
-  els.toggleCompanionBtn.classList.toggle('active', state.companionMode);
-  els.toggleCompanionBtn.textContent = state.companionMode ? '📺 內嵌影片' : '📺 伴隨字幕機';
-
-  if (state.companionMode) {
-    try { state.player?.pauseVideo?.(); } catch {}
-    if (reason) els.companionBadge.textContent = reason;
-    if (state.videoId) {
-      els.companionThumb.src = `https://i.ytimg.com/vi/${encodeURIComponent(state.videoId)}/mqdefault.jpg`;
-    }
-    if (!('documentPictureInPicture' in window)) {
-      els.openPipSubBtn.textContent = '📱 分割畫面使用提示';
-    }
-    updateCompanionControlsUi(getCompanionTime());
-  } else {
-    companionPause();
-  }
-  renderSubtitleForTime(getPreciseCurrentTime() + state.syncOffset, true);
-}
-
-async function openFloatingPipSubtitle() {
-  if (!('documentPictureInPicture' in window)) {
-    showToast('📱 手機／平板請搭配「分割畫面」或「YouTube 子母畫面」，將本頁放下方即可即時同步！', 4500);
-    return;
-  }
-  try {
-    if (state.pipWindow && !state.pipWindow.closed) {
-      state.pipWindow.focus();
-      return;
-    }
-    const pip = await window.documentPictureInPicture.requestWindow({
-      width: 820,
-      height: 158,
-    });
-    state.pipWindow = pip;
-    const d = pip.document;
-    d.title = `YT 雙語置頂字幕 — ${state.title || state.videoId || ''}`;
-    d.body.style.cssText = 'margin:0;padding:12px 16px 10px;background:#090c12;color:#fff;font-family:"Noto Sans TC",system-ui,sans-serif;display:flex;flex-direction:column;justify-content:space-between;height:100vh;box-sizing:border-box;user-select:none;overflow:hidden;';
-    d.body.innerHTML = `
-      <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:4px;">
-        <div id="pipZh" style="font-size:22px;font-weight:700;line-height:1.35;color:#fff;text-shadow:0 2px 8px rgba(0,0,0,.9);"></div>
-        <div id="pipEn" style="font-size:13px;color:#fde68a;opacity:.88;line-height:1.3;"></div>
-      </div>
-      <div style="display:flex;align-items:center;justify-content:center;gap:6px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08);font-size:12px;">
-        <button id="pPlay" style="background:#ff4757;color:#fff;border:0;border-radius:999px;padding:4px 12px;font-weight:600;cursor:pointer;">▶ 同步</button>
-        <button id="pB5" style="background:#181f2e;color:#cbd5e1;border:1px solid rgba(255,255,255,.12);border-radius:6px;padding:3px 8px;cursor:pointer;">−5s</button>
-        <button id="pB1" style="background:#181f2e;color:#cbd5e1;border:1px solid rgba(255,255,255,.12);border-radius:6px;padding:3px 8px;cursor:pointer;">−1s</button>
-        <button id="pF1" style="background:#181f2e;color:#cbd5e1;border:1px solid rgba(255,255,255,.12);border-radius:6px;padding:3px 8px;cursor:pointer;">+1s</button>
-        <button id="pF5" style="background:#181f2e;color:#cbd5e1;border:1px solid rgba(255,255,255,.12);border-radius:6px;padding:3px 8px;cursor:pointer;">+5s</button>
-        <button id="pBi" style="background:#181f2e;color:#fde68a;border:1px solid rgba(253,230,138,.35);border-radius:6px;padding:3px 8px;cursor:pointer;">雙語</button>
-        <span id="pClock" style="margin-left:6px;color:#94a3b8;font-variant-numeric:tabular-nums;">00:00 / 00:00</span>
-      </div>
-    `;
-    d.getElementById('pPlay').addEventListener('click', () => {
-      if (state.companionMode) companionTogglePlay();
-      else if (state.isPlaying) state.player?.pauseVideo?.();
-      else state.player?.playVideo?.();
-    });
-    d.getElementById('pB5').addEventListener('click', () => state.companionMode ? companionNudge(-5) : state.player?.seekTo?.(Math.max(0, getPreciseCurrentTime() - 5), true));
-    d.getElementById('pB1').addEventListener('click', () => state.companionMode ? companionNudge(-1) : els.syncMinusBtn.click());
-    d.getElementById('pF1').addEventListener('click', () => state.companionMode ? companionNudge(1) : els.syncPlusBtn.click());
-    d.getElementById('pF5').addEventListener('click', () => state.companionMode ? companionNudge(5) : state.player?.seekTo?.(getPreciseCurrentTime() + 5, true));
-    d.getElementById('pBi').addEventListener('click', () => els.toggleBilingualBtn.click());
-    pip.addEventListener('pagehide', () => { state.pipWindow = null; });
-
-    syncPipSubtitle(els.subZh.textContent, els.subOrig.textContent);
-    syncPipControls(getPreciseCurrentTime());
-  } catch (err) {
-    showToast(`無法開啟懸浮視窗：${err.message}`);
-  }
-}
-
-function syncPipSubtitle(zh, orig) {
-  if (!state.pipWindow || state.pipWindow.closed) return;
-  try {
-    const d = state.pipWindow.document;
-    const zEl = d.getElementById('pipZh');
-    const eEl = d.getElementById('pipEn');
-    if (zEl) zEl.textContent = zh || '';
-    if (eEl) {
-      eEl.textContent = state.settings.showOriginal ? (orig || '') : '';
-      eEl.style.display = state.settings.showOriginal && orig ? 'block' : 'none';
-    }
-  } catch {}
-}
-
-function syncPipControls(curSec) {
-  if (!state.pipWindow || state.pipWindow.closed) return;
-  try {
-    const d = state.pipWindow.document;
-    const playing = state.companionMode ? state.companionPlaying : state.isPlaying;
-    const pPlay = d.getElementById('pPlay');
-    const pClock = d.getElementById('pClock');
-    if (pPlay) pPlay.textContent = playing ? '⏸ 暫停' : '▶ 同步';
-    if (pClock) pClock.textContent = `${formatClock(curSec)} / ${formatClock(state.duration)}`;
-  } catch {}
-}
-
 function getPreciseCurrentTime() {
-  if (state.companionMode) return getCompanionTime();
   if (!state.player || typeof state.player.getCurrentTime !== 'function') return 0;
   const raw = Number(state.player.getCurrentTime() || 0);
   const now = performance.now();
@@ -629,16 +436,19 @@ function renderSubtitleForTime(effectiveTime, force = false) {
   if (idx === -1) {
     if (state.cues.length === 0) {
       els.subZh.textContent = state.translating
-        ? '正在分段翻譯中文字幕，稍候幾秒即自動顯示…'
-        : state.videoId
-          ? '此影片尚未有中文字幕，請點「✨ AI 翻譯中字」或匯入 SRT'
-          : '點選下方影片或貼上 YouTube 網址即可開始觀看';
+        ? '⚡ 正在自動翻譯中文字幕，完成首段即立即同步顯示…'
+        : state.isNativeChinese
+          ? '🇹🇼 原生中文影片，直接播放即可（免翻譯）'
+          : state.videoId
+            ? state.settings.apiKey
+              ? '準備翻譯中，或點「✨ AI 翻譯中字」開始'
+              : '請點右上角「⚙️ 設定」填入 Gemini API Key，之後貼網址即自動翻譯'
+            : '貼上 YouTube 網址按「載入」，自動判斷語言並同步繁中字幕';
       els.subZh.classList.add('placeholder');
       els.subOrig.textContent = '';
     } else {
-      const playing = state.companionMode ? state.companionPlaying : state.isPlaying;
       els.subZh.textContent =
-        !playing && getPreciseCurrentTime() < 0.5 && state.cues[0]?.start > 2
+        !state.isPlaying && getPreciseCurrentTime() < 0.5 && state.cues[0]?.start > 2
           ? `▶ 字幕已就緒（共 ${state.cues.length} 句，第 1 句於 ${formatClock(state.cues[0].start)} 出現）`
           : '';
       els.subZh.classList.toggle('placeholder', Boolean(els.subZh.textContent));
@@ -651,7 +461,6 @@ function renderSubtitleForTime(effectiveTime, force = false) {
     els.subOrig.textContent = cue.original && cue.original !== cue.translation ? cue.original : '';
   }
 
-  syncPipSubtitle(els.subZh.textContent, els.subOrig.textContent);
   highlightTranscriptRow(idx);
 }
 
@@ -664,8 +473,6 @@ function startSyncLoop() {
     if (curInt !== lastClockSec) {
       lastClockSec = curInt;
       els.clockPill.textContent = `${formatClock(cur)} / ${formatClock(state.duration)}`;
-      if (state.companionMode) updateCompanionControlsUi(cur);
-      else syncPipControls(cur);
     }
     renderSubtitleForTime(cur + state.syncOffset, false);
     state.rafId = requestAnimationFrame(tick);
@@ -710,9 +517,7 @@ function renderTranscriptList() {
     `;
     btn.addEventListener('click', () => {
       const seekSec = Math.max(0, cue.start - state.syncOffset);
-      if (state.companionMode) {
-        companionSeek(seekSec, { autoPlay: true });
-      } else if (state.player?.seekTo) {
+      if (state.player?.seekTo) {
         state.player.seekTo(seekSec, true);
         state.player.playVideo?.();
         resetSyncClock(seekSec);
@@ -762,7 +567,7 @@ async function fetchYouTubeOEmbed(videoId) {
   }
 }
 
-async function openVideo(videoId, { autoTranslateIfMissing = false } = {}) {
+async function openVideo(videoId, { autoTranslateIfMissing = true } = {}) {
   if (!videoId) {
     showToast('請輸入正確的 YouTube 網址或 11 碼影片 ID');
     return;
@@ -778,18 +583,14 @@ async function openVideo(videoId, { autoTranslateIfMissing = false } = {}) {
   state.complete = false;
   state.doneIndices = new Set();
   state.subtitleSource = '';
+  state.isNativeChinese = false;
   state.syncOffset = loadVideoOffset(videoId);
-  state.companionAnchorSec = 0;
-  state.companionPlaying = false;
   updateOffsetDisplay();
+  hideEmbedRestrictedNotice();
 
   const knownStatic = state.staticItems.find((it) => it.videoId === videoId);
   if (knownStatic?.embedRestricted) {
-    setCompanionMode(true, {
-      reason: '🔒 此片設有 YouTube 年齡限制（限原頁播放）・已自動切換同步字幕機',
-    });
-  } else {
-    setCompanionMode(false);
+    showEmbedRestrictedNotice(videoId);
   }
 
   // Sync URL query param without reloading page
@@ -917,7 +718,7 @@ async function openVideo(videoId, { autoTranslateIfMissing = false } = {}) {
     applyLoadedSubtitles({
       cues: localRec.cues,
       source: 'partial',
-      pillText: `⏳ 已有部分字幕（${localRec.cues.length} 句），可繼續補齊`,
+      pillText: `⏳ 已有部分字幕（${localRec.cues.length} 句），自動接續補齊中…`,
       pillTone: 'info',
       complete: false,
       duration: localRec.duration || state.duration,
@@ -926,8 +727,20 @@ async function openVideo(videoId, { autoTranslateIfMissing = false } = {}) {
     });
     els.translateBtn.textContent = '✨ 繼續補齊翻譯';
     els.translateBtn.classList.remove('hidden');
+  } else if (isLikelyNativeChineseVideo(state.title, state.author)) {
+    // Stage 1 ($0): Native Chinese video detected from title/channel -> skip translation automatically!
+    state.isNativeChinese = true;
+    setSourcePill('🇹🇼 原生中文影片（免翻譯）', 'ok');
+    els.translateBtn.textContent = '🌐 仍要翻譯';
+    els.translateBtn.classList.remove('hidden');
+    renderSubtitleForTime(0, true);
+    renderQuickLibrary();
+    return;
   } else {
-    setSourcePill('尚未翻譯（可一鍵 AI 翻譯並存雲端）', 'muted');
+    setSourcePill(
+      state.settings.apiKey ? '⚡ 偵測為外語影片，準備自動翻譯…' : '🔑 請點右上角 ⚙️ 填 API Key 以自動翻譯',
+      state.settings.apiKey ? 'info' : 'muted'
+    );
     els.translateBtn.textContent = '✨ AI 翻譯中字';
     els.translateBtn.classList.remove('hidden');
     renderSubtitleForTime(0, true);
@@ -952,7 +765,6 @@ function applyLoadedSubtitles({ cues, source, pillText, pillTone, complete, dura
 
   setSourcePill(pillText, pillTone);
   els.clockPill.textContent = `${formatClock(getPreciseCurrentTime())} / ${formatClock(state.duration)}`;
-  if (state.companionMode) updateCompanionControlsUi(getCompanionTime());
   els.translateBtn.textContent = '🔄 重新 AI 翻譯';
   els.translateBtn.classList.remove('hidden');
   renderTranscriptList();
@@ -998,7 +810,7 @@ async function waitForVideoDuration(maxWaitMs = 5000) {
   return state.duration || 0;
 }
 
-async function startAiTranslation({ forceRestart = false } = {}) {
+async function startAiTranslation({ forceRestart = false, skipChineseCheck = false } = {}) {
   if (!state.videoId) return;
   if (!state.settings.apiKey?.trim()) {
     showToast('請先在右上角 ⚙️ 設定 Gemini API Key');
@@ -1006,19 +818,23 @@ async function startAiTranslation({ forceRestart = false } = {}) {
     return;
   }
 
-  let dur = await waitForVideoDuration(4000);
+  let dur = await waitForVideoDuration(4500);
   if (!dur || dur <= 0) {
-    // Prompt quick play-pause trick if YouTube hasn't reported duration yet
+    // Silent muted probe to let YouTube populate duration metadata
     try {
-      state.player?.mute?.();
+      const wasMuted = Boolean(state.player?.isMuted?.());
+      if (!wasMuted) state.player?.mute?.();
       state.player?.playVideo?.();
       dur = await waitForVideoDuration(3500);
       state.player?.pauseVideo?.();
-      state.player?.unMute?.();
+      if (!wasMuted) state.player?.unMute?.();
     } catch {}
   }
   if (!dur || dur <= 0) {
-    showToast('請先按一下影片播放鍵讓 YouTube 讀取片長，再點「✨ AI 翻譯中字」');
+    setSourcePill('請按播放鍵載入片長後自動開始翻譯', 'muted');
+    els.translateBtn.textContent = '✨ AI 翻譯中字';
+    els.translateBtn.classList.remove('hidden');
+    showToast('請先點一下影片播放鍵讀取片長，再按「✨ AI 翻譯中字」');
     return;
   }
 
@@ -1026,6 +842,7 @@ async function startAiTranslation({ forceRestart = false } = {}) {
     state.cues = [];
     state.doneIndices = new Set();
     state.complete = false;
+    state.isNativeChinese = false;
   }
 
   const totalChunks = Math.max(1, Math.ceil(dur / CHUNK_SEC));
@@ -1053,10 +870,12 @@ async function startAiTranslation({ forceRestart = false } = {}) {
   els.stopTranslateBtn.classList.remove('hidden');
   els.progressPill.classList.remove('hidden');
   els.progressWrap.classList.remove('hidden');
-  setSourcePill('⚡ Gemini 分段翻譯中…', 'accent');
+  setSourcePill('⚡ Gemini 自動翻譯中…', 'accent');
+  renderSubtitleForTime(getPreciseCurrentTime() + state.syncOffset, true);
 
   let completed = state.doneIndices.size;
   let failed = 0;
+  let abortedAsNativeChinese = false;
   const updateProgressUi = (detail = '') => {
     const pct = Math.round((completed / totalChunks) * 100);
     const twd = (state.sessionCostUsd * USD_TO_TWD).toFixed(2);
@@ -1064,75 +883,97 @@ async function startAiTranslation({ forceRestart = false } = {}) {
     els.progressPill.textContent = `翻譯 ${completed}/${totalChunks} 段（${pct}%）`;
     els.progressNote.textContent = detail || `已完成 ${completed}/${totalChunks} 段（目前 ${state.cues.length} 句・預估 NT$${twd}）`;
   };
-  updateProgressUi('啟動雙執行緒分段翻譯，完成第一段即可直接邊看邊同步…');
+  updateProgressUi('偵測語音語言並翻譯第一段，完成即可直接邊看邊同步…');
 
-  let cursor = 0;
-  const runWorker = async () => {
-    while (cursor < queue.length && !signal.aborted && state.videoId === videoId) {
-      const chunkIdx = queue[cursor++];
-      const s = chunkIdx * CHUNK_SEC;
-      const e = Math.min(dur, (chunkIdx + 1) * CHUNK_SEC);
+  const processChunk = async (chunkIdx) => {
+    const s = chunkIdx * CHUNK_SEC;
+    const e = Math.min(dur, (chunkIdx + 1) * CHUNK_SEC);
+    const prevCue = state.cues.filter((c) => c.end <= s + 1).slice(-1)[0];
+    const prevCtx = prevCue ? `${prevCue.original} / ${prevCue.translation}` : '';
 
-      const prevCue = state.cues.filter((c) => c.end <= s + 1).slice(-1)[0];
-      const prevCtx = prevCue ? `${prevCue.original} / ${prevCue.translation}` : '';
+    try {
+      const res = await translateYouTubeSegment({
+        apiKey: state.settings.apiKey,
+        model: state.settings.model,
+        videoId,
+        startSec: s,
+        endSec: e,
+        targetLang,
+        glossary: state.settings.glossary,
+        previousContext: prevCtx,
+        videoTitle: state.title,
+        signal,
+        onUsage: ({ costUsd }) => {
+          state.sessionCostUsd += costUsd || 0;
+        },
+      });
 
-      try {
-        const res = await translateYouTubeSegment({
-          apiKey: state.settings.apiKey,
-          model: state.settings.model,
-          videoId,
-          startSec: s,
-          endSec: e,
-          targetLang,
-          glossary: state.settings.glossary,
-          previousContext: prevCtx,
-          videoTitle: state.title,
-          signal,
-          onUsage: ({ costUsd }) => {
-            state.sessionCostUsd += costUsd || 0;
-          },
-        });
+      if (signal.aborted || state.videoId !== videoId) return;
 
-        if (signal.aborted || state.videoId !== videoId) return;
-        if (res.detectedLanguage) state.detectedLang = res.detectedLanguage;
-        state.cues = mergeCuesRange(state.cues, res.cues, s, e);
-        state.doneIndices.add(chunkIdx);
-        completed = state.doneIndices.size;
+      // Stage 2 Native Chinese audio verification on first probe chunk
+      if (!skipChineseCheck && state.cues.length === 0 && res.isNativeChinese) {
+        abortedAsNativeChinese = true;
+        state.isNativeChinese = true;
+        stopActiveTranslation();
+        setSourcePill('🇹🇼 語音為原生中文（已自動跳過翻譯）', 'ok');
+        els.translateBtn.textContent = '🌐 仍要翻譯';
+        els.translateBtn.classList.remove('hidden');
+        renderSubtitleForTime(getPreciseCurrentTime(), true);
+        showToast('🇹🇼 偵測到這部影片語音為原生中文，已自動跳過翻譯！', 3500);
+        return;
+      }
 
-        renderTranscriptList();
-        renderSubtitleForTime(getPreciseCurrentTime() + state.syncOffset, true);
-        updateProgressUi();
+      if (res.detectedLanguage) state.detectedLang = res.detectedLanguage;
+      state.cues = mergeCuesRange(state.cues, res.cues, s, e);
+      state.doneIndices.add(chunkIdx);
+      completed = state.doneIndices.size;
 
-        await idbSaveSubtitle({
-          mediaKey,
-          videoId,
-          title: state.title,
-          author: state.author,
-          duration: dur,
-          targetLang,
-          detectedLang: state.detectedLang,
-          cues: state.cues,
-          complete: completed >= totalChunks,
-          chunkSec: CHUNK_SEC,
-          doneIndices: Array.from(state.doneIndices),
-          cloudSynced: false,
-          source: 'gemini-yt',
-        });
-      } catch (err) {
-        if (signal.aborted) return;
-        failed++;
-        updateProgressUi(`⚠️ 第 ${chunkIdx + 1} 段翻譯失敗：${err.message}`);
-        if (err.status === 401 || err.status === 403) {
-          showToast(`API Key 驗證失敗：${err.message}`, 4500);
-          stopActiveTranslation();
-          return;
-        }
+      renderTranscriptList();
+      renderSubtitleForTime(getPreciseCurrentTime() + state.syncOffset, true);
+      updateProgressUi();
+
+      await idbSaveSubtitle({
+        mediaKey,
+        videoId,
+        title: state.title,
+        author: state.author,
+        duration: dur,
+        targetLang,
+        detectedLang: state.detectedLang,
+        cues: state.cues,
+        complete: completed >= totalChunks,
+        chunkSec: CHUNK_SEC,
+        doneIndices: Array.from(state.doneIndices),
+        cloudSynced: false,
+        source: 'gemini-yt',
+      });
+    } catch (err) {
+      if (signal.aborted) return;
+      failed++;
+      updateProgressUi(`⚠️ 第 ${chunkIdx + 1} 段翻譯失敗：${err.message}`);
+      if (err.status === 401 || err.status === 403) {
+        showToast(`API Key 驗證失敗：${err.message}`, 4500);
+        stopActiveTranslation();
       }
     }
   };
 
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () => runWorker()));
-  if (signal.aborted || state.videoId !== videoId) return;
+  let cursor = 0;
+  // Probe the very first chunk solo so English-titled Mandarin videos stop immediately without wasting parallel calls
+  if (!skipChineseCheck && state.cues.length === 0 && queue.length > 0) {
+    await processChunk(queue[cursor++]);
+    if (abortedAsNativeChinese || signal.aborted || state.videoId !== videoId) return;
+  }
+
+  const runWorker = async () => {
+    while (cursor < queue.length && !signal.aborted && state.videoId === videoId) {
+      const chunkIdx = queue[cursor++];
+      await processChunk(chunkIdx);
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(0, queue.length - cursor)) }, () => runWorker()));
+  if (abortedAsNativeChinese || signal.aborted || state.videoId !== videoId) return;
 
   const isAllDone = state.doneIndices.size >= totalChunks;
   state.complete = isAllDone;
@@ -1382,7 +1223,7 @@ function bindEvents() {
   els.urlForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const vid = parseYouTubeVideoId(els.ytUrlInput.value);
-    openVideo(vid);
+    openVideo(vid, { autoTranslateIfMissing: true });
   });
 
   els.brandHomeBtn.addEventListener('click', () => {
@@ -1409,8 +1250,8 @@ function bindEvents() {
   });
 
   els.translateBtn.addEventListener('click', () => {
-    const force = state.complete;
-    startAiTranslation({ forceRestart: force });
+    const force = state.complete || state.isNativeChinese;
+    startAiTranslation({ forceRestart: force, skipChineseCheck: true });
   });
 
   els.stopTranslateBtn.addEventListener('click', () => {
@@ -1441,25 +1282,6 @@ function bindEvents() {
     state.settings.showOriginal = !state.settings.showOriginal;
     saveSettings();
     applyUiPrefs();
-    syncPipSubtitle(els.subZh.textContent, els.subOrig.textContent);
-  });
-
-  // Companion Sync Mode & Floating PiP controls
-  els.toggleCompanionBtn.addEventListener('click', () => {
-    setCompanionMode(!state.companionMode, {
-      reason: '📺 伴隨同步字幕模式（搭配 YouTube 原頁或手機分割畫面）',
-    });
-  });
-  els.exitCompanionBtn.addEventListener('click', () => setCompanionMode(false));
-  els.openPipSubBtn.addEventListener('click', openFloatingPipSubtitle);
-  els.compPlayBtn.addEventListener('click', companionTogglePlay);
-  els.compBack5Btn.addEventListener('click', () => companionNudge(-5));
-  els.compBack1Btn.addEventListener('click', () => companionNudge(-1));
-  els.compFwd1Btn.addEventListener('click', () => companionNudge(1));
-  els.compFwd5Btn.addEventListener('click', () => companionNudge(5));
-  els.compRateBtn.addEventListener('click', companionCycleRate);
-  els.compSeekRange.addEventListener('input', (e) => {
-    companionSeek(parseFloat(e.target.value) || 0);
   });
 
   els.fontDownBtn.addEventListener('click', () => {
@@ -1671,25 +1493,16 @@ function bindEvents() {
     if (e.key === '[') shiftOffset(-0.2);
     else if (e.key === ']') shiftOffset(0.2);
     else if (e.key === 'b' || e.key === 'B') els.toggleBilingualBtn.click();
-    else if (e.key === ' ' && state.companionMode) {
+    else if (e.key === 'ArrowLeft' && state.player?.seekTo) {
       e.preventDefault();
-      companionTogglePlay();
-    } else if (e.key === 'ArrowLeft') {
-      if (state.companionMode) { e.preventDefault(); companionNudge(-5); }
-      else if (state.player?.seekTo) {
-        e.preventDefault();
-        const t = Math.max(0, getPreciseCurrentTime() - 5);
-        state.player.seekTo(t, true);
-        resetSyncClock(t);
-      }
-    } else if (e.key === 'ArrowRight') {
-      if (state.companionMode) { e.preventDefault(); companionNudge(5); }
-      else if (state.player?.seekTo) {
-        e.preventDefault();
-        const t = getPreciseCurrentTime() + 5;
-        state.player.seekTo(t, true);
-        resetSyncClock(t);
-      }
+      const t = Math.max(0, getPreciseCurrentTime() - 5);
+      state.player.seekTo(t, true);
+      resetSyncClock(t);
+    } else if (e.key === 'ArrowRight' && state.player?.seekTo) {
+      e.preventDefault();
+      const t = getPreciseCurrentTime() + 5;
+      state.player.seekTo(t, true);
+      resetSyncClock(t);
     }
   });
 }
@@ -1714,10 +1527,7 @@ async function boot() {
   const params = new URLSearchParams(window.location.search);
   const urlVid = parseYouTubeVideoId(params.get('v') || params.get('url') || '');
   if (urlVid) {
-    openVideo(urlVid);
-  } else if (state.staticItems.length > 0) {
-    // Load featured ready-to-watch video automatically for zero-friction first visit!
-    openVideo(state.staticItems[0].videoId);
+    openVideo(urlVid, { autoTranslateIfMissing: true });
   }
 }
 

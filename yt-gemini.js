@@ -51,7 +51,11 @@ const SUBTITLE_SCHEMA = {
   properties: {
     detected_language: {
       type: 'string',
-      description: 'Primary spoken language code such as en, ja, ko, es, fr',
+      description: 'Primary spoken language code such as zh, en, ja, ko, es, fr',
+    },
+    is_native_chinese: {
+      type: 'boolean',
+      description: 'True ONLY if the primary spoken audio in this video is already Mandarin/Cantonese/Taiwanese Chinese and does not need Chinese translation',
     },
     cues: {
       type: 'array',
@@ -79,7 +83,7 @@ const SUBTITLE_SCHEMA = {
       },
     },
   },
-  required: ['detected_language', 'cues'],
+  required: ['detected_language', 'is_native_chinese', 'cues'],
 };
 
 function extractText(data) {
@@ -195,6 +199,7 @@ function buildPrompt({ durationSec, targetLang = 'zh-TW', glossary = '', previou
     `1. start 與 end 必須以「本片段開頭為 0.0 秒」起算（範圍 0.0 到 ${durStr} 秒），精準貼合人聲開口與停頓（誤差務必 < 0.4 秒）；單句約 1.2～4.2 秒、每行中文字幕不超過 24 字，好讀不遮擋。`,
     `2. translation 一律輸出${langCfg.instruction}；original 保留原語言口說內容。`,
     `3. 保持角色口吻自然傳神，不要硬翻或漏句；若完全沒有人聲對話，回傳空陣列 cues: []。`,
+    `4. 原生中文偵測：若影片主要口說語音本來就是中文（國語／普通話／粵語／台語），請直接將 is_native_chinese 設為 true、detected_language 設為 "zh"，且 cues 回傳空陣列 []，不要翻譯！`,
     glossary ? `專有名詞對照：${glossary.slice(0, 500)}` : '',
     previousContext ? `前段尾聲台詞參考（維持人名語氣一致，勿重複）：${previousContext.slice(-140)}` : '',
   ]
@@ -367,9 +372,15 @@ export async function translateYouTubeSegment({
   const parsed = parseJsonSafe(extractText(data));
   if (!parsed) throw new Error('字幕 JSON 解析失敗');
 
+  const detectedLanguage = String(parsed.detected_language || '').trim().toLowerCase();
+  const isNativeChinese =
+    Boolean(parsed.is_native_chinese) ||
+    /^(zh|zh-tw|zh-cn|zh-hk|zh-hant|zh-hans|cmn|yue|chinese|mandarin|cantonese)$/.test(detectedLanguage);
+
   return {
-    detectedLanguage: String(parsed.detected_language || '').trim().toLowerCase(),
-    cues: normalizeSegmentCues(parsed.cues, startSec, endSec),
+    detectedLanguage,
+    isNativeChinese,
+    cues: isNativeChinese ? [] : normalizeSegmentCues(parsed.cues, startSec, endSec),
   };
 }
 
