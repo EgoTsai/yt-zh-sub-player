@@ -9,7 +9,7 @@
  *         is ever translated twice across devices.
  */
 
-import { buildMediaKey, parseSubtitleFile, serializeCuesToSrt } from './subtitle-io.js?v=1.0.0';
+import { buildMediaKey, parseSubtitleFile, serializeCuesToSrt } from './subtitle-io.js?v=1.3.0';
 
 function cleanEndpoint(url) {
   return String(url || '').trim().replace(/\/+$/, '');
@@ -44,7 +44,9 @@ export async function fetchStaticSubtitle(videoId, targetLang = 'zh-TW') {
   const entry = index.find(
     (it) => it && it.videoId === videoId && (!it.targetLang || it.targetLang === targetLang)
   );
-  const filePath = entry?.file ? `./subtitles/${entry.file}` : `./subtitles/${videoId}.srt`;
+  if (!entry) return { found: false };
+  const fileName = entry.srtFile || entry.file || `${videoId}.srt`;
+  const filePath = `./subtitles/${fileName}`;
 
   try {
     const resp = await fetch(`${filePath}?cb=${Math.floor(Date.now() / 60000)}`, {

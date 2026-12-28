@@ -23,7 +23,7 @@ import {
   parseSubtitleFile,
   parseYouTubeVideoId,
   serializeCuesToSrt,
-} from './subtitle-io.js?v=1.2.0';
+} from './subtitle-io.js?v=1.3.0';
 
 import {
   buildGasVaultScriptTemplate,
@@ -38,13 +38,13 @@ import {
   matchCloudSubtitle,
   saveCloudSubtitle,
   testCloudVaultConnection,
-} from './yt-cloud.js?v=1.2.0';
+} from './yt-cloud.js?v=1.3.0';
 
 import {
   testGeminiApiKey,
   translateYouTubeSegment,
   USD_TO_TWD,
-} from './yt-gemini.js?v=1.2.0';
+} from './yt-gemini.js?v=1.3.0';
 
 const SETTINGS_KEY = 'yt_zh_player_settings_v1';
 const OFFSET_KEY_PREFIX = 'yt_zh_offset_';
@@ -58,6 +58,7 @@ const DEFAULT_SETTINGS = {
   glossary: '',
   cloudSyncUrl: '',
   cloudSyncToken: '',
+  tvBridgeUrl: 'http://localhost:8765',
   showOriginal: true,
   subScale: 1,
   transcriptOpen: true,
@@ -94,6 +95,12 @@ const state = {
   rafId: null,
   isNativeChinese: false,
 
+  // 4K Google TV Projection Mode
+  tvMode: false,
+  tvHudIdleTimer: null,
+  initialStartSec: 0,
+  initialAutoplay: false,
+
   // Transcript scroll management
   userScrolledTranscriptUntil: 0,
   searchQuery: '',
@@ -119,6 +126,8 @@ const els = {
   brandHomeBtn: $('brandHomeBtn'),
   urlForm: $('urlForm'),
   ytUrlInput: $('ytUrlInput'),
+  openTvCastBtn: $('openTvCastBtn'),
+  toolTvCastBtn: $('toolTvCastBtn'),
   openLibraryBtn: $('openLibraryBtn'),
   cloudReadyDot: $('cloudReadyDot'),
   toggleTranscriptBtn: $('toggleTranscriptBtn'),
@@ -127,6 +136,22 @@ const els = {
   embedNotice: $('embedNotice'),
   embedNoticeText: $('embedNoticeText'),
   openYtOriginalBtn: $('openYtOriginalBtn'),
+  tvHud: $('tvHud'),
+  tvHudTitle: $('tvHudTitle'),
+  tvSyncMinusBtn: $('tvSyncMinusBtn'),
+  tvSyncPlusBtn: $('tvSyncPlusBtn'),
+  tvFontDownBtn: $('tvFontDownBtn'),
+  tvFontUpBtn: $('tvFontUpBtn'),
+  tvBilingualBtn: $('tvBilingualBtn'),
+  tvFullscreenBtn: $('tvFullscreenBtn'),
+  exitTvModeBtn: $('exitTvModeBtn'),
+  tvCastModal: $('tvCastModal'),
+  enterTvTheaterBtn: $('enterTvTheaterBtn'),
+  copyTvUrlBtn: $('copyTvUrlBtn'),
+  tvBridgeUrlInput: $('tvBridgeUrlInput'),
+  checkTvBridgeBtn: $('checkTvBridgeBtn'),
+  tvBridgeStatus: $('tvBridgeStatus'),
+  pushToGoogleTvBtn: $('pushToGoogleTvBtn'),
   subZh: $('subZh'),
   subOrig: $('subOrig'),
   videoTitle: $('videoTitle'),
@@ -183,9 +208,9 @@ function loadSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
     const merged = { ...DEFAULT_SETTINGS, ...saved };
-    // Auto-inherit Gemini API key if user already saved one in personal-translator-pwa or ai-video-sub-player on same origin
+    // Auto-inherit Gemini API key if user already saved one in ai-video-sub-player or personal-translator-pwa on same origin
     if (!merged.apiKey) {
-      for (const k of ['vs_settings_v2', 'gemini_api_key', 'translator_api_key']) {
+      for (const k of ['vs_settings_v1', 'pt_settings_v1', 'vs_settings_v2', 'gemini_api_key', 'translator_api_key']) {
         try {
           const raw = localStorage.getItem(k);
           if (!raw) continue;
@@ -293,10 +318,18 @@ function mountOrLoadPlayer(videoId) {
     return;
   }
   els.emptyStage.classList.add('hidden');
+  const startSeconds = Math.max(0, Number(state.initialStartSec) || 0);
+  const wantAutoplay = Boolean(state.initialAutoplay);
+  state.initialStartSec = 0;
+  state.initialAutoplay = false;
 
   if (state.player && typeof state.player.cueVideoById === 'function') {
-    state.player.cueVideoById({ videoId, startSeconds: 0 });
-    resetSyncClock(0);
+    if (wantAutoplay && typeof state.player.loadVideoById === 'function') {
+      state.player.loadVideoById({ videoId, startSeconds });
+    } else {
+      state.player.cueVideoById({ videoId, startSeconds });
+    }
+    resetSyncClock(startSeconds);
     return;
   }
 
@@ -308,6 +341,8 @@ function mountOrLoadPlayer(videoId) {
       modestbranding: 1,
       cc_load_policy: 0, // Avoid double YouTube captions over our clean stage
       hl: 'zh-TW',
+      start: Math.floor(startSeconds),
+      autoplay: wantAutoplay ? 1 : 0,
     },
     events: {
       onReady: (ev) => {
@@ -318,6 +353,7 @@ function mountOrLoadPlayer(videoId) {
           if (vdata?.title && (!state.title || state.title === state.videoId)) {
             state.title = vdata.title;
             els.videoTitle.textContent = state.title;
+            els.tvHudTitle.textContent = state.title;
           }
           if (vdata?.author && !state.author) state.author = vdata.author;
         } catch {}
@@ -363,6 +399,141 @@ function showEmbedRestrictedNotice(videoId) {
 
 function hideEmbedRestrictedNotice() {
   els.embedNotice.classList.add('hidden');
+}
+
+// ============================================================================
+// Google TV One-Click Projection Mode & Local Bridge Push
+// ============================================================================
+
+function buildTvProjectionUrl({ includeCloudCfg = true } = {}) {
+  const base = `${window.location.origin}${window.location.pathname}`;
+  const u = new URL(base);
+  if (state.videoId) u.searchParams.set('v', state.videoId);
+  u.searchParams.set('tv', '1');
+  const curSec = Math.floor(getPreciseCurrentTime());
+  if (curSec > 2) u.searchParams.set('t', String(curSec));
+  u.searchParams.set('autoplay', '1');
+
+  let finalUrl = u.toString();
+  if (includeCloudCfg && isCloudConfigured(state.settings)) {
+    const cfg = encodeDeviceSyncHash(state.settings, { includeApiKey: false });
+    finalUrl += `#cfg=${cfg}`;
+  }
+  return finalUrl;
+}
+
+function wakeTvHud() {
+  if (!state.tvMode) return;
+  document.body.classList.remove('tv-hud-idle');
+  clearTimeout(state.tvHudIdleTimer);
+  state.tvHudIdleTimer = setTimeout(() => {
+    if (state.tvMode) document.body.classList.add('tv-hud-idle');
+  }, 3500);
+}
+
+function enterTvMode({ requestFullscreen = false } = {}) {
+  if (!state.videoId) {
+    showToast('請先載入一部 YouTube 影片再投影到電視');
+    return;
+  }
+  state.tvMode = true;
+  document.body.classList.add('tv-mode');
+  els.tvHud.classList.remove('hidden');
+  els.tvHudTitle.textContent = state.title || state.videoId;
+  els.tvBilingualBtn.textContent = state.settings.showOriginal ? '雙語' : '僅中字';
+  wakeTvHud();
+
+  if (requestFullscreen && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+    document.documentElement.requestFullscreen().catch(() => {});
+  }
+  showToast('📺 已進入 4K 電視投影劇院模式（點瀏覽器 ⋮ → 投放 即可含中字投影至 Google TV）', 4200);
+}
+
+function exitTvMode() {
+  state.tvMode = false;
+  document.body.classList.remove('tv-mode', 'tv-hud-idle');
+  els.tvHud.classList.add('hidden');
+  clearTimeout(state.tvHudIdleTimer);
+  if (document.fullscreenElement && document.exitFullscreen) {
+    document.exitFullscreen().catch(() => {});
+  }
+}
+
+function cleanBridgeBase(url) {
+  return String(url || '').trim().replace(/\/+$/, '') || 'http://localhost:8765';
+}
+
+async function checkTvBridgeStatus() {
+  const base = cleanBridgeBase(els.tvBridgeUrlInput.value || state.settings.tvBridgeUrl);
+  state.settings.tvBridgeUrl = base;
+  saveSettings();
+  els.tvBridgeStatus.className = 'field-status';
+  els.tvBridgeStatus.textContent = `偵測中（${base}）…`;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3500);
+  try {
+    const resp = await fetch(`${base}/api/state`, { signal: ctrl.signal });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (data.connected) {
+      els.tvBridgeStatus.className = 'field-status ok';
+      els.tvBridgeStatus.textContent = `🟢 已連線至客廳電視：${data.name || data.host}（可直接一鍵推送）`;
+      return { ok: true, connected: true, data };
+    }
+    els.tvBridgeStatus.className = 'field-status';
+    els.tvBridgeStatus.textContent = `🟡 已連上遙控伺服器，但電視尚未連線（請確認電視開機或於 ${base} 點連線）`;
+    return { ok: true, connected: false, data };
+  } catch {
+    els.tvBridgeStatus.className = 'field-status err';
+    els.tvBridgeStatus.textContent = `⚪ 尚未連上本機遙控橋接（請先用上方「方式一」Chrome 投放，或啟動 google-tv-web-remote）`;
+    return { ok: false, connected: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function pushCurrentVideoToGoogleTv() {
+  if (!state.videoId) {
+    showToast('請先載入一部 YouTube 影片');
+    return;
+  }
+  const base = cleanBridgeBase(els.tvBridgeUrlInput.value || state.settings.tvBridgeUrl);
+  state.settings.tvBridgeUrl = base;
+  saveSettings();
+
+  const tvUrl = buildTvProjectionUrl({ includeCloudCfg: true });
+  els.tvBridgeStatus.className = 'field-status';
+  els.tvBridgeStatus.textContent = '📡 正在推送至客廳 Google TV…';
+
+  try {
+    const resp = await fetch(`${base}/api/launch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ app: tvUrl }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || data.ok === false) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    els.tvBridgeStatus.className = 'field-status ok';
+    els.tvBridgeStatus.textContent = '✅ 已成功推送至客廳 Google TV！';
+    showToast('📺 已將本片（含繁中大字字幕模式）推送至客廳 Google TV！', 4000);
+    closeModal('tvCastModal');
+  } catch (err) {
+    els.tvBridgeStatus.className = 'field-status err';
+    els.tvBridgeStatus.textContent = `推送失敗：${err.message}（可改點上方「立即進入 4K 電視投影模式」並用 Chrome 投放）`;
+  }
+}
+
+function openTvCastModal() {
+  if (!state.videoId) {
+    showToast('請先貼上 YouTube 網址或選取一部影片，再點投影電視');
+    return;
+  }
+  els.tvBridgeUrlInput.value = state.settings.tvBridgeUrl || 'http://localhost:8765';
+  openModal('tvCastModal');
+  checkTvBridgeStatus();
 }
 
 function resetSyncClock(sec) {
@@ -1403,11 +1574,44 @@ function bindEvents() {
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
   });
-  [els.libraryModal, els.settingsModal].forEach((backdrop) => {
+  [els.libraryModal, els.settingsModal, els.tvCastModal].forEach((backdrop) => {
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) backdrop.classList.add('hidden');
     });
   });
+
+  // Google TV One-Click Projection Controls
+  els.openTvCastBtn.addEventListener('click', openTvCastModal);
+  els.toolTvCastBtn.addEventListener('click', openTvCastModal);
+  els.enterTvTheaterBtn.addEventListener('click', () => {
+    closeModal('tvCastModal');
+    enterTvMode({ requestFullscreen: true });
+  });
+  els.copyTvUrlBtn.addEventListener('click', async () => {
+    const url = buildTvProjectionUrl({ includeCloudCfg: true });
+    await navigator.clipboard.writeText(url);
+    showToast('✅ 已複製 Google TV 電視大字投影連結！', 3200);
+  });
+  els.checkTvBridgeBtn.addEventListener('click', checkTvBridgeStatus);
+  els.pushToGoogleTvBtn.addEventListener('click', pushCurrentVideoToGoogleTv);
+
+  els.tvSyncMinusBtn.addEventListener('click', () => { els.syncMinusBtn.click(); wakeTvHud(); });
+  els.tvSyncPlusBtn.addEventListener('click', () => { els.syncPlusBtn.click(); wakeTvHud(); });
+  els.tvFontDownBtn.addEventListener('click', () => { els.fontDownBtn.click(); wakeTvHud(); });
+  els.tvFontUpBtn.addEventListener('click', () => { els.fontUpBtn.click(); wakeTvHud(); });
+  els.tvBilingualBtn.addEventListener('click', () => {
+    els.toggleBilingualBtn.click();
+    els.tvBilingualBtn.textContent = state.settings.showOriginal ? '雙語' : '僅中字';
+    wakeTvHud();
+  });
+  els.tvFullscreenBtn.addEventListener('click', () => {
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    else document.documentElement.requestFullscreen?.().catch(() => {});
+    wakeTvHud();
+  });
+  els.exitTvModeBtn.addEventListener('click', exitTvMode);
+  window.addEventListener('mousemove', wakeTvHud, { passive: true });
+  window.addEventListener('touchstart', wakeTvHud, { passive: true });
 
   // Library Tabs
   document.querySelectorAll('[data-lib-tab]').forEach((btn) => {
@@ -1486,21 +1690,38 @@ function bindEvents() {
     await refreshAllLibraries();
   });
 
-  // Desktop keyboard shortcuts
+  // Desktop & Google TV Remote (D-Pad) keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (e.key === '[') shiftOffset(-0.2);
+    if (state.tvMode) wakeTvHud();
+
+    if (e.key === 'Escape' && state.tvMode) {
+      e.preventDefault();
+      exitTvMode();
+    } else if ((e.key === ' ' || e.key === 'Enter') && state.tvMode && state.player) {
+      e.preventDefault();
+      if (state.isPlaying) state.player.pauseVideo?.();
+      else state.player.playVideo?.();
+    } else if (e.key === 'ArrowUp' && state.tvMode) {
+      e.preventDefault();
+      els.fontUpBtn.click();
+    } else if (e.key === 'ArrowDown' && state.tvMode) {
+      e.preventDefault();
+      els.fontDownBtn.click();
+    } else if (e.key === '[') shiftOffset(-0.2);
     else if (e.key === ']') shiftOffset(0.2);
     else if (e.key === 'b' || e.key === 'B') els.toggleBilingualBtn.click();
     else if (e.key === 'ArrowLeft' && state.player?.seekTo) {
       e.preventDefault();
-      const t = Math.max(0, getPreciseCurrentTime() - 5);
+      const step = state.tvMode ? 10 : 5;
+      const t = Math.max(0, getPreciseCurrentTime() - step);
       state.player.seekTo(t, true);
       resetSyncClock(t);
     } else if (e.key === 'ArrowRight' && state.player?.seekTo) {
       e.preventDefault();
-      const t = getPreciseCurrentTime() + 5;
+      const step = state.tvMode ? 10 : 5;
+      const t = getPreciseCurrentTime() + step;
       state.player.seekTo(t, true);
       resetSyncClock(t);
     }
@@ -1526,8 +1747,16 @@ async function boot() {
 
   const params = new URLSearchParams(window.location.search);
   const urlVid = parseYouTubeVideoId(params.get('v') || params.get('url') || '');
+  const wantTv = params.get('tv') === '1';
+  const startParam = parseFloat(params.get('t') || '0');
+  state.initialStartSec = Number.isFinite(startParam) && startParam > 0 ? startParam : 0;
+  state.initialAutoplay = params.get('autoplay') === '1' || wantTv;
+
   if (urlVid) {
-    openVideo(urlVid, { autoTranslateIfMissing: true });
+    await openVideo(urlVid, { autoTranslateIfMissing: true });
+    if (wantTv) {
+      enterTvMode({ requestFullscreen: false });
+    }
   }
 }
 

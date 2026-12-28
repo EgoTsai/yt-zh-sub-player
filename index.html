@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.2.0" />
+  <link rel="stylesheet" href="./styles.css?v=1.3.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -34,6 +34,9 @@
       </form>
 
       <div class="top-actions">
+        <button type="button" class="icon-btn icon-btn-tv" id="openTvCastBtn" title="一鍵投影到 Google TV（含同步大字中文字幕）">
+          <span class="ico">📺</span><span class="btn-label">投影電視</span>
+        </button>
         <button type="button" class="icon-btn" id="openLibraryBtn" title="雲端字幕片庫">
           <span class="ico">☁️</span><span class="btn-label">片庫</span>
           <span class="badge-dot hidden" id="cloudReadyDot"></span>
@@ -61,10 +64,27 @@
             </div>
           </div>
 
-          <!-- Dedicated High-Contrast Subtitle Stage right below video -->
+          <!-- Dedicated High-Contrast Subtitle Stage right below video (becomes 4K bottom overlay in TV Mode) -->
           <div class="subtitle-stage" id="subtitleStage" aria-live="polite">
             <div class="sub-zh" id="subZh">貼上 YouTube 網址按「載入」，自動判斷語言並同步繁中字幕</div>
             <div class="sub-orig" id="subOrig"></div>
+          </div>
+
+          <!-- Auto-hiding Floating HUD ONLY visible in 4K TV Projection Mode -->
+          <div class="tv-hud hidden" id="tvHud">
+            <div class="tv-hud-left">
+              <span class="tv-hud-tag">📺 Google TV 投影劇院模式</span>
+              <span class="tv-hud-title" id="tvHudTitle"></span>
+            </div>
+            <div class="tv-hud-actions">
+              <button type="button" class="mini-btn" id="tvSyncMinusBtn">−0.2s</button>
+              <button type="button" class="mini-btn" id="tvSyncPlusBtn">+0.2s</button>
+              <button type="button" class="mini-btn" id="tvFontDownBtn">A−</button>
+              <button type="button" class="mini-btn" id="tvFontUpBtn">A+</button>
+              <button type="button" class="mini-btn" id="tvBilingualBtn">雙語</button>
+              <button type="button" class="mini-btn" id="tvFullscreenBtn">⛶ 全螢幕</button>
+              <button type="button" class="btn-primary btn-sm" id="exitTvModeBtn">✕ 退出電視模式</button>
+            </div>
           </div>
 
           <!-- Honest inline notice ONLY if YouTube server blocks embedding (e.g., 18+ age-restricted) -->
@@ -110,8 +130,9 @@
               <button type="button" class="mini-btn" id="fontUpBtn" aria-label="放大字幕">A+</button>
             </div>
 
-            <!-- Import / Export / Cloud Upload -->
+            <!-- Import / Export / TV Cast / Cloud Upload -->
             <div class="tool-group">
+              <button type="button" class="mini-btn mini-btn-tv" id="toolTvCastBtn" title="一鍵切換電視大字投影模式或推送到家裡 Google TV">📺 投影 Google TV</button>
               <label class="mini-btn file-label" title="匯入現成 .SRT / .VTT 字幕">
                 匯入 SRT
                 <input type="file" id="importSrtInput" accept=".srt,.vtt,.ass,.ssa,.json" hidden />
@@ -253,9 +274,47 @@
     </div>
   </div>
 
+  <!-- Google TV One-Click Projection Modal -->
+  <div class="modal-backdrop hidden" id="tvCastModal" role="dialog" aria-modal="true" aria-labelledby="tvCastModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="tvCastModalTitle">📺 一鍵投影到 Google TV（含繁中字幕）</h2>
+        <button type="button" class="modal-close" data-close-modal="tvCastModal">✕</button>
+      </div>
+      <div class="modal-body settings-body">
+        <div class="setting-block tv-option-primary">
+          <h3>🎬 方式一：4K 電視大字劇院模式＋Chrome 投放（最穩・保證含中字）</h3>
+          <p class="setting-desc">
+            點擊下方按鈕立刻切換為<strong>全螢幕大字字幕劇院</strong>（無多餘按鈕、客廳 3 公尺清晰好讀），接著點瀏覽器右上角 <strong>⋮ → 投放（Cast）→ 選客廳 Google TV</strong>，影片＋聲音＋繁中字幕 100% 同步上電視！
+          </p>
+          <div class="tv-btn-row">
+            <button type="button" class="btn-primary" id="enterTvTheaterBtn">📺 立即進入 4K 電視投影模式</button>
+            <button type="button" class="mini-btn" id="copyTvUrlBtn">🔗 複製電視模式連結</button>
+          </div>
+        </div>
+
+        <div class="setting-block">
+          <h3>📡 方式二：直推家裡 Google TV（透過本機 Google TV 遙控橋接）</h3>
+          <p class="setting-desc">
+            若電腦已開啟 <code>Google TV 網頁版遙控器</code>（預設 <code>http://localhost:8765</code> 或區網 IP），可直接把本片「電視大字中字版」一鍵送到 <strong>4K Sharp Google TV</strong> 開啟（支援遙控器方向鍵控制）。
+          </p>
+          <label class="field-label" for="tvBridgeUrlInput">Google TV 遙控橋接網址</label>
+          <div class="input-row">
+            <input type="url" id="tvBridgeUrlInput" class="text-input" placeholder="http://localhost:8765" />
+            <button type="button" class="mini-btn" id="checkTvBridgeBtn">偵測電視</button>
+          </div>
+          <div class="field-status" id="tvBridgeStatus">尚未偵測</div>
+          <div class="tv-btn-row">
+            <button type="button" class="btn-secondary" id="pushToGoogleTvBtn">📡 一鍵推送至 Google TV 播放</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Minimal Toast -->
   <div class="toast hidden" id="toast" role="status"></div>
 
-  <script type="module" src="./app.js?v=1.2.0"></script>
+  <script type="module" src="./app.js?v=1.3.0"></script>
 </body>
 </html>
